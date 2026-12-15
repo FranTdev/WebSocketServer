@@ -19,6 +19,12 @@ public sealed class ClientSession : IClientSession
     private readonly int _bufferSize;
     private readonly SemaphoreSlim _sendSemaphore = new(1, 1);
     private int _isDisposed;
+    private int _disconnectRaised;
+
+    /// <summary>
+    /// Tamaño máximo de un mensaje de texto (64 KB). Evita que un cliente llene la memoria.
+    /// </summary>
+    private const int MaxMessageBytes = 64 * 1024;
 
     /// <summary>
     /// Evento disparado de forma asíncrona cuando se recibe un mensaje de texto completo desde el socket del cliente.
@@ -93,6 +99,12 @@ public sealed class ClientSession : IClientSession
                     }
 
                     memoryStream.Write(buffer, 0, result.Count);
+
+                    if (memoryStream.Length > MaxMessageBytes)
+                    {
+                        await CloseWithStatusAsync(WebSocketCloseStatus.MessageTooBig, "Mensaje demasiado grande.", cancellationToken);
+                        return;
+                    }
 
                 } while (!result.EndOfMessage);
 
@@ -186,8 +198,25 @@ public sealed class ClientSession : IClientSession
         OnDisconnected();
     }
 
+    private async Task CloseWithStatusAsync(WebSocketCloseStatus status, string reason, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _webSocket.CloseAsync(status, reason, cancellationToken);
+        }
+        catch
+        {
+            // Conexión posiblemente ya cerrada por el extremo remoto
+        }
+    }
+
     private void OnDisconnected()
     {
+        // DisconnectAsync y el bucle de lectura pueden llegar aquí los dos: avisar una sola vez.
+        if (Interlocked.Exchange(ref _disconnectRaised, 1) != 0)
+        {
+            return;
+        }
         Disconnected?.Invoke(this);
     }
 
