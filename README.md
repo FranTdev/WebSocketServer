@@ -16,6 +16,7 @@ networking library. It uses `HttpListener` and `System.Net.WebSockets` from .NET
 - Players send their 3D position and the server sends it to everyone else.
 - Chat messages are saved in SQLite and sent to all players.
 - The server answers `Ping` with `Pong`, and refuses new connections over a limit (1000 by default).
+- A message over 64 KB closes the connection.
 - SQLite runs in WAL mode. Queries use parameters.
 
 Every message is a JSON packet with an op code:
