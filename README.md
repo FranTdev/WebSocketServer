@@ -1,110 +1,69 @@
-# Servidor de Videojuegos Multijugador (.NET WebSockets Nativos)
+# WebSocketServer
 
-Servidor de alto rendimiento para videojuegos multijugador en tiempo real construido sobre WebSockets nativos de .NET (`HttpListener` y `WebSocket`) y una base de datos embebida ultraligera en SQLite optimizada con **Write-Ahead Logging (WAL)**.
+A multiplayer game server in C# (.NET 10) that uses plain WebSockets and SQLite.
+The repo also has the Unity client scripts that talk to it.
 
----
+I wrote it to understand what a game server does under the hood, without SignalR or a game
+networking library. It uses `HttpListener` and `System.Net.WebSockets` from .NET, and
+`Microsoft.Data.Sqlite` is the only package.
 
-## Características Principales
+## What it does
 
-- **Arquitectura Limpia & Modular**: Desacoplamiento estricto en capas independientes:
-  - `Configuration`: Opciones operativas fuertemente tipadas.
-  - `Core`: Entidades de dominio (`User`, `ChatMessage`, `Vector3Dto`) y contratos (`IUserRepository`, `IChatRepository`, `IConnectionManager`, `IPacketHandler`).
-  - `Protocol`: Envoltorios de red tipo sobre (*Envelopes*), catálogo de códigos de operación (`OpCodes`) y DTOs serializados con `System.Text.Json`.
-  - `Persistence`: Motor SQLite de alta velocidad con modo WAL, transacciones atómicas y protección total contra inyecciones SQL con consultas parametrizadas.
-  - `Network`: Sincronización thread-safe de envíos concurrentes mediante `SemaphoreSlim(1,1)` y bucle de lectura sin bloqueos.
-  - `Services`: Casos de uso de autenticación, presencia de jugadores, persistencia y difusión de chat y replicación espacial.
-- **Documentación XML 100% Exhaustiva**: Cada clase, método, interfaz, propiedad y parámetro documentado bajo el estándar XML de C#.
-- **Zero Dependencias Externas Innecesarias**: Uso exclusivo de APIs nativas de .NET y el proveedor oficial `Microsoft.Data.Sqlite`.
+- Players log in with a username. If the name is new, the server creates the user.
+  There are no passwords. A new user cannot pick the Admin role.
+- When a player joins, the server sends the list of online players and the last 30 chat
+  messages, and tells the other players.
+- Players send their 3D position and the server sends it to everyone else.
+- Chat messages are saved in SQLite and sent to all players.
+- The server answers `Ping` with `Pong`, and refuses new connections over a limit (1000 by default).
+- SQLite runs in WAL mode. Queries use parameters.
 
----
+Every message is a JSON packet with an op code:
 
-## Estructura del Proyecto
+| Op code | Name | Direction |
+|---|---|---|
+| 1 / 2 | Ping / Pong | client to server / server to client |
+| 100 / 101 | AuthRequest / AuthResponse | client to server / server to client |
+| 200 / 201 / 202 | UserJoined / UserLeft / UserListSync | server to clients |
+| 300 | PositionUpdate | both ways |
+| 400 / 401 / 402 | ChatSendMessage / ChatBroadcast / ChatHistory | client to server / server to clients |
+| 500 / 501 | ErrorNotification / SystemAnnouncement | server to clients |
 
-```
-WebSocketServer/
-├── Configuration/               # Configuración del servidor y parámetros de red
-├── Core/
-│   ├── Models/                 # Entidades de dominio (User, ChatMessage, Vector3Dto, UserRole)
-│   └── Interfaces/             # Contratos abstractos para persistencia y red
-├── Protocol/
-│   ├── Packets/                # DTOs de autenticación, movimiento, chat y sistema
-│   └── Serialization/          # Serializador JSON nativo
-├── Persistence/                # SQLite WAL, fábrica de conexiones y repositorios
-├── Network/                    # Listener HTTP/WS, sesiones y enrutador de paquetes
-├── Services/
-│   ├── Handlers/               # Manejadores individuales por código de operación (SRP)
-│   └── ...                     # Lógica de dominio de usuario y chat
-├── Program.cs                  # Composition Root y punto de entrada
-└── Assets/Scripts/Networking/  # Scripts desacoplados y listos para Unity Client
-```
+## Code layout
 
----
+- `Program.cs`: creates every part and starts the server.
+- `Network/`: WebSocket listener, client sessions, packet router.
+- `Services/`: users, chat, and one handler for each kind of packet.
+- `Persistence/`: SQLite setup and repositories.
+- `Protocol/`: op codes, packets and JSON serializer.
+- `Core/`: models and interfaces.
+- `Assets/Scripts/Networking/`: the Unity client. It is not compiled with the server.
 
-## Ejecución del Servidor
+## How to run it
 
-### Requisitos
-- SDK de .NET 8.0, 9.0 o 10.0 instalado.
+You need the .NET 10 SDK.
 
-### Compilar
-```bash
-dotnet build
-```
-
-### Ejecutar Localmente (.NET SDK)
 ```bash
 dotnet run
 ```
 
-Al iniciar, el servidor creará automáticamente la base de datos `GameServerData.db` con las tablas `Users` y `ChatMessages`, optimizará el motor a modo WAL y comenzará a escuchar conexiones WebSocket en `http://localhost:8080/`.
+The server listens on `http://localhost:8080/` and creates `GameServerData.db` with the tables
+`Users` and `ChatMessages`. Stop it with Ctrl+C.
 
----
+With Docker:
 
-## Despliegue con Docker (Alpine Linux)
-
-El proyecto incluye soporte nativo para contenedores ultra livianos basados en **Alpine Linux** con compilación multi-etapa y persistencia de datos.
-
-### 1. Despliegue Automático con Docker Compose (Recomendado)
 ```bash
-# Iniciar el servicio en segundo plano (crea el volumen local ./data automáticamente)
 docker compose up -d
-
-# Ver los logs en tiempo real
-docker compose logs -f
-
-# Detener el servicio
-docker compose down
 ```
 
-### 2. Construcción y Ejecución Manual con Docker CLI
-```bash
-# Construir la imagen optimizada
-docker build -t websocket-server:latest .
+The image runs as a non-root user on Alpine. The database is saved in `./data`. The compose
+file limits the container to 1 CPU and 256 MB of RAM.
 
-# Ejecutar el contenedor con persistencia de base de datos y mapeo de puerto
-docker run -d \
-  --name websocket-game-server \
-  --restart unless-stopped \
-  -p 8080:8080 \
-  -v "$(pwd)/data:/app/data" \
-  websocket-server:latest
-```
+Settings come from environment variables: `LISTENER_PREFIX` (or `PORT`), `DATABASE_PATH`,
+`MAX_CONCURRENT_CONNECTIONS`, `KEEP_ALIVE_SECONDS`, `RECEIVE_BUFFER_SIZE`, `SEND_BUFFER_SIZE`.
 
----
+## What is missing
 
-## Guía de Códigos de Operación (OpCodes)
-
-| OpCode | Nombre | Dirección | Descripción |
-| :--- | :--- | :--- | :--- |
-| `1` | `Ping` | Cliente ➔ Servidor | Verificación de latencia / latido |
-| `2` | `Pong` | Servidor ➔ Cliente | Respuesta inmediata a Ping |
-| `100` | `AuthRequest` | Cliente ➔ Servidor | Solicitud de inicio de sesión / registro |
-| `101` | `AuthResponse` | Servidor ➔ Cliente | Confirmación de usuario y spawn 3D |
-| `200` | `UserJoined` | Servidor ➔ Clientes | Notificación de nuevo jugador conectado |
-| `201` | `UserLeft` | Servidor ➔ Clientes | Notificación de jugador desconectado |
-| `202` | `UserListSync` | Servidor ➔ Cliente | Lista de jugadores actualmente en línea |
-| `300` | `PositionUpdate` | Bidireccional | Coordenadas espaciales 3D del jugador |
-| `400` | `ChatSendMessage` | Cliente ➔ Servidor | Envío de mensaje a un canal |
-| `401` | `ChatBroadcast` | Servidor ➔ Clientes | Difusión de mensaje validado |
-| `402` | `ChatHistory` | Servidor ➔ Cliente | Historial reciente de mensajes |
-| `500` | `ErrorNotification`| Servidor ➔ Cliente | Mensaje de error tipado |
-| `501` | `SystemAnnouncement`| Servidor ➔ Clientes| Anuncio administrativo global |
+- No passwords or tokens. Anyone who knows a username can log in as that user.
+- No tests.
+- `SystemAnnouncement` has an op code, but nothing sends it yet.
